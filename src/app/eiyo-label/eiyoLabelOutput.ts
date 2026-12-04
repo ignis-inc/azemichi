@@ -51,11 +51,21 @@ export async function downloadLabelPdf(job: LabelJob): Promise<void> {
     .download("栄養成分表示ラベル_A4_10面.pdf");
 }
 
+// 控えの表の線。Edge などはPDFを四角く区切って表示するため、黒い線だと区切りの位置で線が薄くなり、
+// 縦に並んで「縦線」のように見える。細い灰色の線にして目立たなくする。
+const TABLE_LAYOUT = {
+  hLineWidth: () => 0.5,
+  vLineWidth: () => 0.5,
+  hLineColor: () => "#b5b5b5",
+  vLineColor: () => "#b5b5b5",
+};
+
 // 2ページ目：計算の控え。電卓で同じ数字を出せるように、式をそのまま書く
 function recordContent(job: LabelJob) {
   const { ingredients, finishedGrams, unitGrams, per100, label } = job;
   const d = new Date();
   const heading = (text: string) => ({ text, fontSize: 12, margin: [0, 12, 0, 4] });
+  const formula = (text: string) => ({ text, fontSize: 9, margin: [0, 0, 0, 4] });
   const values = ingredients.map((x) => ({ ...x, n: nutrientsOf(x.food)! }));
   const sum = (key: keyof Nutrients) =>
     `(${values.map((x) => `${num(x.n[key])}×${x.grams}`).join("＋")})÷${finishedGrams}＝${num(per100[key])}`;
@@ -73,6 +83,7 @@ function recordContent(job: LabelJob) {
 
     heading("1. 使った食品と重さ"),
     {
+      layout: TABLE_LAYOUT,
       table: {
         headerRows: 1,
         widths: ["auto", "*", "auto"],
@@ -82,11 +93,13 @@ function recordContent(job: LabelJob) {
     { text: `出来上がりの重さ：${finishedGrams}g`, margin: [0, 4, 0, 0] },
     ...(job.isMix ? [] : ["（1つの食品をそのまま売るため、100gとして計算）"]),
 
-    heading("2. 食品100gあたりの熱量（たんぱく質×4＋脂質×9＋炭水化物×4）"),
+    heading("2. 食品100gあたりの熱量"),
+    formula("式：たんぱく質×4＋脂質×9＋炭水化物×4"),
     ...values.map((x) => `${x.food.name}：${kcalFormula(x.food)}＝${num(x.n.kcal)}kcal`),
     ...(ingredients.some((x) => x.food.half) ? ["きのこ類・藻類・こんにゃく・きくいもは、合計に0.5をかける決まりです。"] : []),
 
-    heading("3. 出来上がり100gあたり（成分表の値×重さの合計÷出来上がりの重さ）"),
+    heading("3. 出来上がり100gあたり"),
+    formula("式：成分表の値×重さの合計÷出来上がりの重さ"),
     `熱量：${sum("kcal")}kcal`,
     `たんぱく質：${sum("protein")}g`,
     `脂質：${sum("fat")}g`,
@@ -96,6 +109,7 @@ function recordContent(job: LabelJob) {
 
     heading("4. 丸める前の値と表示値"),
     {
+      layout: TABLE_LAYOUT,
       table: {
         headerRows: 1,
         widths: ["*", ...(isBag ? ["auto"] : []), "auto", "auto"],
