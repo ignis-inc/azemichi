@@ -205,6 +205,15 @@ export default function Home() {
               </Link>
             </li>
             <li>
+              <Link href="/eiyo-label" className="doc-card">
+                <span className="doc-card-body">
+                  <span className="doc-card-purpose">加工品を袋に詰めて売る方へ</span>
+                  <span className="doc-card-name">栄養成分表示ラベルづくり</span>
+                </span>
+                <span className="doc-card-arrow" aria-hidden="true">→</span>
+              </Link>
+            </li>
+            <li>
               <Link href="/aoiro" className="doc-card">
                 <span className="doc-card-body">
                   <span className="doc-card-purpose">青色申告をはじめる方へ</span>

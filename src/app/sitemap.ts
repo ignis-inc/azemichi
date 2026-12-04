@@ -15,6 +15,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/kome",
     "/kome-shin",
     "/kome-label",
+    "/eiyo-label",
     "/nenkin",
     "/nouchi",
     "/aoiro",
