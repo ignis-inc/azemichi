@@ -34,10 +34,64 @@ const NICKNAMES: [RegExp, string][] = [
   [/^牛乳$/, "普通牛乳"],
 ];
 
+// 言い方の読み替え表。左の言い方でさがすと、右の食品を先に出し、そのあとに左の言い方そのもので見つかる食品を続ける。
+// 左はひらがな・カタカナ・漢字のどれで書いてもよい（読み込むときにそろえる）。
+// 右は成分表の食品名にふくまれる言葉。成分表に同じ食品がないもの（合わせ味噌、きび砂糖など）は入れない。
+const ALIASES: [string[], string][] = [
+  [["いちみ", "いちみとうがらし"], "とうがらし 粉"],
+  [["ほしがき", "干柿", "ころ柿", "ころがき", "つるし柿", "つるしがき"], "干しがき"],
+  [["うめぼし", "梅干"], "梅干し"],
+  [["辣韮"], "らっきょう"],
+  [["らっきょう漬け", "らっきょう漬", "らっきょ漬け", "甘酢らっきょう", "らっきょうの甘酢漬け", "らっきょう甘酢漬け"], "らっきょう 甘酢漬"],
+  [["沢庵", "沢庵漬", "沢庵漬け", "たくあん漬け", "たくわん"], "たくあん漬"],
+  [["蒟蒻"], "こんにゃく"],
+  [["糸こんにゃく", "いとこんにゃく", "糸蒟蒻"], "しらたき"],
+  [["オレンジマーマレード"], "マーマレード"],
+  [["柚"], "ゆず"],
+  [["柚子皮", "ゆず皮", "柚子の皮", "ゆずの皮"], "ゆず 果皮"],
+  [["香母酢"], "かぼす"],
+  [["酢橘"], "すだち"],
+  [["柚胡椒"], "ゆずこしょう"],
+  [["こめこ"], "米粉"],
+  [["玄米", "げんまい"], "こめ 玄米"],
+  [["はくまい"], "精白米"],
+  [["お米", "おこめ"], "こめ"],
+  [["もちごめ", "糯米"], "もち米"],
+  [["餅", "切り餅", "切りもち", "きりもち", "丸餅", "丸もち", "まるもち", "角餅", "角もち"], "もち"],
+  [["草餅", "よもぎ餅", "よもぎもち", "くさもち"], "草もち"],
+  [["きなこ", "黄粉"], "きな粉"],
+  [["黒豆", "くろまめ"], "黒大豆"],
+  [["黒ごま", "白ごま", "黒胡麻", "白胡麻", "くろごま", "しろごま", "洗いごま", "あらいごま"], "ごま 乾"],
+  [["いりごま", "炒りごま", "煎りごま", "すりごま", "擂りごま"], "ごま いり"],
+  [["練りごま", "ねりごま", "練り胡麻"], "ごま ねり"],
+  [["甘藷", "かんしょ"], "さつまいも"],
+  [["干芋", "乾燥芋", "乾燥いも", "かんそういも"], "さつまいも 蒸し切干"],
+  [["焼き芋", "焼いも", "やきいも", "石焼き芋", "いしやきいも"], "さつまいも 焼き"],
+  [["栗"], "くり類"],
+  [["栗の甘露煮", "くりの甘露煮", "栗甘露煮", "くり甘露煮"], "日本ぐり 甘露煮"],
+  [["あまざけ"], "甘酒"],
+  [["米麹", "麹"], "米こうじ"],
+  [["おおば", "青じそ", "青紫蘇", "あおじそ"], "しそ 葉"],
+  [["紅しょうが", "紅生姜", "べにしょうが"], "しょうが 酢漬"],
+  [["ガリ", "しょうがの甘酢漬", "しょうがの甘酢漬け", "生姜の甘酢漬け", "甘酢しょうが"], "しょうが 甘酢漬"],
+  [["はち蜜"], "はちみつ"],
+  [["黒糖", "こくとう"], "黒砂糖"],
+  [["あら塩", "荒塩", "粗塩", "あらじお"], "並塩"],
+  [["しょう油"], "しょうゆ"],
+  [["濃口醤油", "濃口しょうゆ", "こいくち", "こいくち醤油"], "こいくちしょうゆ"],
+  [["薄口醤油", "薄口しょうゆ", "うすくち", "うすくち醤油"], "うすくちしょうゆ"],
+  [["酢", "す", "お酢", "おす"], "食酢"],
+];
+
 function normalize(text: string): string {
   let t = text.normalize("NFKC").toLowerCase().replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
   for (const [from, to] of READINGS) t = t.replaceAll(from, to);
   return t;
+}
+
+const aliasMap = new Map<string, string>();
+for (const [words, target] of ALIASES) {
+  for (const w of words) aliasMap.set(normalize(w).replace(/\s/g, ""), normalize(target));
 }
 
 export type SearchIndex = { food: Food; text: string; words: string[]; groups: string[] }[];
@@ -56,8 +110,18 @@ export function buildIndex(foods: Food[]): SearchIndex {
 
 // 並べる順番：食品名の先頭が合う → 分類の先頭が合う → 途中の言葉の先頭が合う → 言葉の途中が合う（同じなら成分表の順）
 export function searchFoods(index: SearchIndex, query: string): Food[] {
-  let q = normalize(query).trim();
-  for (const [from, to] of NICKNAMES) q = q.replace(from, to);
+  const q = normalize(query).trim();
+  const alias = aliasMap.get(q.replace(/\s/g, ""));
+  let main = q;
+  for (const [from, to] of NICKNAMES) main = main.replace(from, to);
+  const found = findFoods(index, main);
+  if (!alias) return found;
+  const first = findFoods(index, alias);
+  const shown = new Set(first);
+  return [...first, ...found.filter((f) => !shown.has(f))];
+}
+
+function findFoods(index: SearchIndex, q: string): Food[] {
   const tokens = q.split(/\s+/).filter(Boolean);
   if (!tokens.length) return [];
   const starts = (w: string) => w.startsWith(tokens[0]);
