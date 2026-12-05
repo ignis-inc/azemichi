@@ -106,6 +106,7 @@ function Choice({
   value,
   onChange,
   required,
+  disabledNote,
 }: {
   name: string;
   legend: string;
@@ -114,6 +115,8 @@ function Choice({
   value: string;
   onChange: (v: string) => void;
   required?: boolean;
+  // 選べない選択肢には、その理由を返す（選べるものは undefined）
+  disabledNote?: (v: string) => string | undefined;
 }) {
   return (
     <fieldset>
@@ -123,22 +126,33 @@ function Choice({
         {formal && <Formal>{formal}</Formal>}
       </legend>
       <div className="space-y-2 mt-2">
-        {options.map((o) => (
-          <label
-            key={o.value}
-            className="flex items-start gap-3 cursor-pointer bg-green-50 rounded-lg px-4 py-3 border-2 border-green-100 hover:border-green-400 transition-colors"
-          >
-            <input
-              type="radio"
-              name={name}
-              value={o.value}
-              checked={value === o.value}
-              onChange={() => onChange(o.value)}
-              className="w-5 h-5 mt-0.5 accent-green-600 shrink-0"
-            />
-            <span className="text-base text-gray-800">{o.label}</span>
-          </label>
-        ))}
+        {options.map((o) => {
+          const note = disabledNote?.(o.value);
+          return (
+            <label
+              key={o.value}
+              className={
+                note
+                  ? "flex items-start gap-3 cursor-not-allowed bg-gray-100 rounded-lg px-4 py-3 border-2 border-gray-200"
+                  : "flex items-start gap-3 cursor-pointer bg-green-50 rounded-lg px-4 py-3 border-2 border-green-100 hover:border-green-400 transition-colors"
+              }
+            >
+              <input
+                type="radio"
+                name={name}
+                value={o.value}
+                checked={value === o.value}
+                disabled={note !== undefined}
+                onChange={() => onChange(o.value)}
+                className="w-5 h-5 mt-0.5 accent-green-600 shrink-0"
+              />
+              <span className={note ? "text-base text-gray-500" : "text-base text-gray-800"}>
+                {o.label}
+                {note && <span className="block text-sm text-gray-700 mt-1">{note}</span>}
+              </span>
+            </label>
+          );
+        })}
       </div>
     </fieldset>
   );
@@ -224,6 +238,13 @@ function previewDpi(wMm: number): number {
 
 // ---- 本体 ----
 
+// 小さい用紙（10面）。内容量が3kgを超えると、一括表示が入りきらないので使えない
+const SMALL_SHEET = "10";
+function isOver3kg(x: Inputs): boolean {
+  const g = parseGrams(x.amount, x.unit).grams;
+  return g !== null && g > 3000;
+}
+
 export default function KomeLabelApp() {
   const [inputs, setInputs] = useState<Inputs>(loadInputs);
   const [images, setImages] = useState<LabelImages>(loadImages);
@@ -231,6 +252,7 @@ export default function KomeLabelApp() {
   const [importNote, setImportNote] = useState("");
   const [busy, setBusy] = useState("");
   const [backInfo, setBackInfo] = useState<{ fits: boolean; pt: number } | null>(null);
+  const [sheetNote, setSheetNote] = useState("");
 
   const frontRef = useRef<HTMLCanvasElement>(null);
   const backRef = useRef<HTMLCanvasElement>(null);
@@ -241,7 +263,17 @@ export default function KomeLabelApp() {
   }, [inputs]);
 
   function set(key: FieldKey, value: string) {
-    setInputs((prev) => ({ ...prev, [key]: value }));
+    // 内容量が3kgを超えたら、10面は使えない（一括表示を12ポイント以上にする決まりがあり、入りきらない）ので4面にする
+    setInputs((prev) => {
+      const next = { ...prev, [key]: value };
+      return isOver3kg(next) && next.sheet === SMALL_SHEET ? { ...next, sheet: SHEET_OPTIONS[0].value } : next;
+    });
+    if (key === "sheet") setSheetNote("");
+    if (key === "amount" || key === "unit") {
+      const over = isOver3kg({ ...inputs, [key]: value });
+      if (!over) setSheetNote("");
+      else if (inputs.sheet === SMALL_SHEET) setSheetNote(`内容量が3kgを超えたので、${SHEET_OPTIONS[0].value}面に切り替えました。`);
+    }
   }
 
   const i = inputs;
@@ -249,7 +281,14 @@ export default function KomeLabelApp() {
   const genmai = isGenmai(i);
   const grams = parseGrams(i.amount, i.unit);
   const minPt = minPointFor(grams.grams);
-  const sheet = SHEET_OPTIONS.find((s) => s.value === i.sheet) ?? SHEET_OPTIONS[0];
+  const over3kg = isOver3kg(i);
+  // 保存されていた入力が「10面で3kg超え」でも、4面として扱う
+  const sheetValue = over3kg && i.sheet === SMALL_SHEET ? SHEET_OPTIONS[0].value : i.sheet;
+  const sheet = SHEET_OPTIONS.find((s) => s.value === sheetValue) ?? SHEET_OPTIONS[0];
+  const largeSheetName = `${SHEET_OPTIONS[0].value}面（1枚 ${SHEET_OPTIONS[0].wMm}×${SHEET_OPTIONS[0].hMm}mm）`;
+  const notFitText = (pt: number) =>
+    `この用紙の大きさでは、一括表示が${pt}ポイント以上の文字で入りきりません。` +
+    (sheet.value === SMALL_SHEET ? `${largeSheetName}を選ぶと作れます。` : "大きい用紙を選んでください。");
   const shinmai = judgeShinmai(i);
   const issues = useMemo(() => [...checkOptional(inputs), ...checkWords(inputs)], [inputs]);
   const blocks = issues.filter((x) => x.level === "block");
@@ -386,7 +425,7 @@ export default function KomeLabelApp() {
       // 画面の「文字の大きさ」は、実際に書き出した大きさにそろえる
       setBackInfo({ fits, pt });
       if (!fits) {
-        alert(`この大きさでは、一括表示が${minPt}ポイント以上の文字で入りきりません。大きい用紙を選んでください。`);
+        alert(notFitText(minPt));
         return;
       }
       const { downloadSheetPdf } = await import("./komeLabelOutput");
@@ -1011,7 +1050,7 @@ export default function KomeLabelApp() {
               >
                 {backInfo.fits
                   ? `一括表示の文字の大きさ：${backInfo.pt}ポイント（下限 ${minPt}ポイント）`
-                  : `この用紙の大きさでは、一括表示が${minPt}ポイント以上の文字で入りきりません。大きい用紙を選んでください。`}
+                  : notFitText(minPt)}
               </p>
             )}
           </div>
@@ -1020,9 +1059,15 @@ export default function KomeLabelApp() {
             name="sheet"
             legend="A4シール用紙の種類"
             options={SHEET_OPTIONS}
-            value={i.sheet}
+            value={sheet.value}
             onChange={(v) => set("sheet", v)}
+            disabledNote={(v) => (over3kg && v === SMALL_SHEET ? "3kgを超えるお米は、文字を大きくする決まりがあるため使えません" : undefined)}
           />
+          {sheetNote && (
+            <p role="status" className="-mt-2 rounded-lg bg-yellow-50 border-2 border-yellow-300 px-4 py-2 text-base text-yellow-900">
+              {sheetNote}
+            </p>
+          )}
           <details className="rounded-lg border-2 border-green-100 px-4 py-3">
             <summary className="cursor-pointer text-base font-bold text-gray-700">印刷の位置がずれるとき（微調整）</summary>
             <p className={noteClass}>
