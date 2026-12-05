@@ -26,6 +26,9 @@ const NICKNAMES: [RegExp, string][] = [
   [/^(赤|あか)とうがらし$|^鷹の爪$|^たかのつめ$/, "とうがらし"],
   [/^しお$/, "食しお"],
   [/^みりん$/, "本みりん"],
+  [/^おこめ$/, "こめ"],
+  [/^げんまい$/, "玄こめ"],
+  [/^(きなこ|黄粉)$/, "きな粉"],
   [/^こむぎ粉$/, "こむぎ[こむぎ粉]"],
   [/^酢$/, "食酢"],
   [/^酒$/, "清酒"],
@@ -39,6 +42,7 @@ const NICKNAMES: [RegExp, string][] = [
 // 右は成分表の食品名にふくまれる言葉。成分表に同じ食品がないもの（合わせ味噌、きび砂糖など）は入れない。
 const ALIASES: [string[], string][] = [
   [["いちみ", "いちみとうがらし"], "とうがらし 粉"],
+  [["赤唐辛子", "あかとうがらし", "鷹の爪", "たかのつめ"], "とうがらし 果実 乾"],
   [["ほしがき", "干柿", "ころ柿", "ころがき", "つるし柿", "つるしがき"], "干しがき"],
   [["うめぼし", "梅干"], "梅干し"],
   [["辣韮"], "らっきょう"],
@@ -55,12 +59,18 @@ const ALIASES: [string[], string][] = [
   [["こめこ"], "米粉"],
   [["玄米", "げんまい"], "こめ 玄米"],
   [["はくまい"], "精白米"],
-  [["お米", "おこめ"], "こめ"],
+  [["米", "お米"], "精白米 うるち米"],
   [["もちごめ", "糯米"], "もち米"],
   [["餅", "切り餅", "切りもち", "きりもち", "丸餅", "丸もち", "まるもち", "角餅", "角もち"], "もち"],
   [["草餅", "よもぎ餅", "よもぎもち", "くさもち"], "草もち"],
-  [["きなこ", "黄粉"], "きな粉"],
+  [["きなこ", "黄粉", "きな粉"], "きな粉 黄大豆 全粒大豆"],
   [["黒豆", "くろまめ"], "黒大豆"],
+  [["ごま"], "ごま いり"],
+  [["こんにゃく"], "板こんにゃく 精粉こんにゃく"],
+  [["砂糖"], "上白糖"],
+  [["ジャム"], "いちご ジャム 高糖度"],
+  [["大豆"], "全粒 黄大豆 国産 乾"],
+  [["味噌"], "米みそ 淡色辛みそ"],
   [["黒ごま", "白ごま", "黒胡麻", "白胡麻", "くろごま", "しろごま", "洗いごま", "あらいごま"], "ごま 乾"],
   [["いりごま", "炒りごま", "煎りごま", "すりごま", "擂りごま"], "ごま いり"],
   [["練りごま", "ねりごま", "練り胡麻"], "ごま ねり"],
@@ -70,8 +80,8 @@ const ALIASES: [string[], string][] = [
   [["栗"], "くり類"],
   [["栗の甘露煮", "くりの甘露煮", "栗甘露煮", "くり甘露煮"], "日本ぐり 甘露煮"],
   [["あまざけ"], "甘酒"],
-  [["米麹", "麹"], "米こうじ"],
-  [["おおば", "青じそ", "青紫蘇", "あおじそ"], "しそ 葉"],
+  [["米麹", "麹", "こうじ"], "米こうじ"],
+  [["おおば", "青じそ", "青紫蘇", "あおじそ"], "しそ"],
   [["紅しょうが", "紅生姜", "べにしょうが"], "しょうが 酢漬"],
   [["ガリ", "しょうがの甘酢漬", "しょうがの甘酢漬け", "生姜の甘酢漬け", "甘酢しょうが"], "しょうが 甘酢漬"],
   [["はち蜜"], "はちみつ"],
@@ -89,26 +99,51 @@ function normalize(text: string): string {
   return t;
 }
 
+// 言葉の途中にたまたま同じ文字が入っているだけの食品を出さない言葉。
+// ここに書いた言葉は、食品名の言葉（または分類）の先頭が合うときだけ出す。
+// 例：「しそ」で「干しそば」、「がり」で「マーガリン」、「うめ」で「そうめん」を出さない
+const WORD_START_ONLY = new Set(["しそ", "がり", "うめ", "くり", "こうじ"]);
+
+// 言葉の途中に入っていても出したいが、一部だけ別の食品を外す言葉。左の言葉で探したとき、右の言葉をふくむ食品は出さない
+// 例：「こめ」で「そば米」（そばの実）、「ごま」で「えごま」（別の植物）を出さない
+const NOT_FOR: [string, string][] = [
+  ["こめ", "そばこめ"],
+  ["ごま", "えごま"],
+];
+
+// 言葉が食品名に入っているか。1つの言葉（または分類）の中にあればよい。
+// 言葉の区切りをまたぐのは、区切りの先頭から合うときだけ（「いちごジャム」は「いちご ジャム」に合う。
+// 「くり」は「にんにく りん茎」に合わない）
+function contains(x: SearchIndex[number], t: string): boolean {
+  if (NOT_FOR.some(([q, part]) => q === t && x.parts.some((p) => p.includes(part)))) return false;
+  if (WORD_START_ONLY.has(t)) return x.words.some((w) => w.startsWith(t)) || x.groups.some((g) => g.startsWith(t));
+  if (x.words.some((w) => w.includes(t)) || x.groups.some((g) => g.includes(t))) return true;
+  return x.parts.some((_, i) => x.parts.slice(i).join("").startsWith(t));
+}
+
 const aliasMap = new Map<string, string>();
 for (const [words, target] of ALIASES) {
   for (const w of words) aliasMap.set(normalize(w).replace(/\s/g, ""), normalize(target));
 }
 
-export type SearchIndex = { food: Food; text: string; words: string[]; groups: string[] }[];
+// side：菓子類（15）と料理（18）。名前に材料の言葉が入っていても、材料そのものではないので後ろに回す
+export type SearchIndex = { food: Food; parts: string[]; words: string[]; groups: string[]; side: boolean }[];
 
 export function buildIndex(foods: Food[]): SearchIndex {
   return foods.map((food) => {
     const name = normalize(food.name);
-    // 「いちごジャム」のように続けて書いた言葉でも見つかるように、すき間を詰める
-    const text = name.replace(/\s/g, "");
     // （だいこん類）＜香辛料類＞［その他］などの分類は、先頭の言葉として数えない
+    // 食品名を空白で区切ったもの（分類もそのまま入る）。区切りをまたいで合わせるときに使う
+    const parts = name.split(/\s+/).filter(Boolean);
     const words = name.replace(/\(.*?\)|<.*?>|\[.*?\]/g, " ").split(/\s+/).filter(Boolean);
     const groups = name.match(/(?<=[(<[]).+?(?=[)>\]])/g) ?? [];
-    return { food, text, words, groups };
+    const side = food.id.startsWith("15") || food.id.startsWith("18");
+    return { food, parts, words, groups, side };
   });
 }
 
-// 並べる順番：食品名の先頭が合う → 分類の先頭が合う → 途中の言葉の先頭が合う → 言葉の途中が合う（同じなら成分表の順）
+// 並べる順番：食品名の先頭の言葉が同じ → 食品名の先頭が合う → 分類の先頭が合う → 途中の言葉の先頭が合う → 言葉の途中が合う
+// 菓子・料理は、どの場合も材料の食品より後ろ。同じなら成分表の順（生・乾など基本の形が先に載っている）
 export function searchFoods(index: SearchIndex, query: string): Food[] {
   const q = normalize(query).trim();
   const alias = aliasMap.get(q.replace(/\s/g, ""));
@@ -126,12 +161,16 @@ function findFoods(index: SearchIndex, q: string): Food[] {
   if (!tokens.length) return [];
   const starts = (w: string) => w.startsWith(tokens[0]);
   const rank = (x: SearchIndex[number]) => {
-    if (x.words.length && (starts(x.words[0]) || starts(x.words.join("")))) return 0;
-    if (x.groups.some(starts)) return 1;
-    return x.words.some(starts) ? 2 : 3;
+    const r = (() => {
+      if (x.words[0] === tokens[0] || x.words.join("") === tokens[0]) return 0;
+      if (x.words.length && (starts(x.words[0]) || starts(x.words.join("")))) return 1;
+      if (x.groups.some(starts)) return 2;
+      return x.words.some(starts) ? 3 : 4;
+    })();
+    return x.side ? r + 10 : r;
   };
   return index
-    .filter((x) => tokens.every((t) => x.text.includes(t)))
+    .filter((x) => tokens.every((t) => contains(x, t)))
     .map((x) => ({ food: x.food, r: rank(x) }))
     .sort((a, b) => a.r - b.r)
     .map((x) => x.food);
