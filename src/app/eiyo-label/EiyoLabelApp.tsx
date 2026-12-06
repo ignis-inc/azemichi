@@ -10,15 +10,18 @@ import {
   calcLabel,
   loadInputs,
   nutrientsOf,
+  parseCustomSheet,
   parseFoods,
   parseGrams,
   saveInputs,
   unitText,
+  type CustomSheet,
   type Food,
   type Ingredient,
   type Inputs,
+  type SheetChoice,
 } from "./eiyoLabelData";
-import { LABEL_PT, labelRows, loadLabelFont, renderLabel } from "./eiyoLabelRender";
+import { MIN_PT, SHEETS, fitLabelPt, labelRows, loadLabelFont, renderLabel } from "./eiyoLabelRender";
 import { buildIndex, searchFoods, type SearchIndex } from "./eiyoLabelSearch";
 
 const MEXT_URL = "https://www.mext.go.jp/a_menu/syokuhinseibun/mext_00001.html";
@@ -55,7 +58,7 @@ function Choice<T extends string>({
 }: {
   name: string;
   legend: string;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; note?: string }[];
   value: string;
   onChange: (v: T) => void;
 }) {
@@ -79,7 +82,10 @@ function Choice<T extends string>({
               onChange={() => onChange(o.value)}
               className="w-5 h-5 mt-0.5 accent-green-600 shrink-0"
             />
-            <span className="text-base text-gray-800">{o.label}</span>
+            <span className="text-base text-gray-800">
+              {o.label}
+              {o.note && <span className="block text-sm text-gray-600 mt-0.5">{o.note}</span>}
+            </span>
           </label>
         ))}
       </div>
@@ -155,6 +161,68 @@ function FoodSearch({ index, onPick }: { index: SearchIndex; onPick: (food: Food
             </ul>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+const CUSTOM_FIELDS: { key: keyof CustomSheet; label: string; unit: string }[] = [
+  { key: "wMm", label: "1枚の横", unit: "mm" },
+  { key: "hMm", label: "1枚の縦", unit: "mm" },
+  { key: "cols", label: "列の数（横に並ぶ枚数）", unit: "列" },
+  { key: "rows", label: "段の数（縦に並ぶ枚数）", unit: "段" },
+  { key: "topMm", label: "用紙の上の余白", unit: "mm" },
+  { key: "leftMm", label: "用紙の左の余白", unit: "mm" },
+  { key: "gapXMm", label: "ラベル同士の横のすき間", unit: "mm" },
+  { key: "gapYMm", label: "ラベル同士の縦のすき間", unit: "mm" },
+];
+
+function CustomSheetInputs({
+  value,
+  errors,
+  onChange,
+}: {
+  value: CustomSheet;
+  errors: string[];
+  onChange: (v: CustomSheet) => void;
+}) {
+  // まだ何も入れていないうちは、注意を出さない
+  const blank = [value.wMm, value.hMm, value.cols, value.rows].every((v) => v.trim() === "");
+  return (
+    <div className="rounded-lg border-2 border-green-100 px-4 py-4">
+      <p className="text-base text-gray-700 leading-relaxed">
+        お使いのラベル用紙のパッケージや、メーカーのホームページに書かれている寸法を入れてください
+      </p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
+        {CUSTOM_FIELDS.map((f) => (
+          <div key={f.key}>
+            <label className="block text-sm font-bold text-gray-700 mb-1" htmlFor={`el-custom-${f.key}`}>
+              {f.label}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id={`el-custom-${f.key}`}
+                type="text"
+                inputMode="decimal"
+                value={value[f.key]}
+                onChange={(e) => onChange({ ...value, [f.key]: e.target.value })}
+                className={inputClass}
+              />
+              <span className="text-base text-gray-700 shrink-0">{f.unit}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className={noteClass}>余白やすき間がないときは、0を入れてください。</p>
+      {errors.length > 0 && !blank && (
+        <div role="alert" className="rounded-lg bg-red-50 border-2 border-red-300 px-4 py-3 mt-3 text-red-900">
+          <p className="text-base font-bold">寸法を確かめてください。</p>
+          <ul className="list-disc pl-5 mt-1 text-sm space-y-1">
+            {errors.map((e) => (
+              <li key={e}>{e}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -238,21 +306,27 @@ export default function EiyoLabelApp() {
   }, [i, byId]);
   const job = state.job;
 
+  // 用紙と、ラベルに入る文字の大きさ
+  const custom = useMemo(() => parseCustomSheet(i.custom), [i.custom]);
+  const sheet = i.sheet === "custom" ? custom.sheet : SHEETS[i.sheet];
+  const pt = job && sheet ? fitLabelPt(sheet, job.unit, job.label) : null;
+  const sheetCount = sheet ? sheet.cols * sheet.rows : null;
+
   const totalGrams = i.items.reduce((a, it) => a + (parseGrams(it.grams) ?? 0), 0);
   const allWeighed = i.items.length > 0 && i.items.every((it) => parseGrams(it.grams) !== null);
   const finishedGrams = parseGrams(i.finished);
   const tooHeavy = isMix && allWeighed && finishedGrams !== null && finishedGrams > totalGrams;
 
   useEffect(() => {
-    if (!job) return;
+    if (!job || !sheet || pt === null) return;
     let cancelled = false;
     loadLabelFont().then(() => {
-      if (!cancelled && previewRef.current) renderLabel(previewRef.current, job.unit, job.label, 250);
+      if (!cancelled && previewRef.current) renderLabel(previewRef.current, sheet, pt, job.unit, job.label, 250);
     });
     return () => {
       cancelled = true;
     };
-  }, [job]);
+  }, [job, sheet, pt]);
 
   function pick(food: Food) {
     if (!isMix) set({ singleId: food.id });
@@ -270,11 +344,18 @@ export default function EiyoLabelApp() {
   }
 
   async function handlePdf() {
-    if (!job) return;
+    if (!job || !sheet || pt === null) return;
     setBusy(true);
     try {
       const { downloadLabelPdf } = await import("./eiyoLabelOutput");
-      await downloadLabelPdf({ ...job, offsetX: toMm(i.offsetX), offsetY: toMm(i.offsetY) });
+      await downloadLabelPdf({
+        ...job,
+        offsetX: toMm(i.offsetX),
+        offsetY: toMm(i.offsetY),
+        sheet,
+        pt,
+        fileName: `栄養成分表示ラベル_A4_${sheet.cols * sheet.rows}面.pdf`,
+      });
       trackEvent("pdf_create", "eiyoLabel");
     } catch (err) {
       console.error("PDF作成エラー:", err);
@@ -448,7 +529,30 @@ export default function EiyoLabelApp() {
         </Section>
 
         <Section step={6} title="見本と保存">
-          {job ? (
+          <Choice<SheetChoice>
+            name="sheet"
+            legend="ラベル用紙"
+            options={[
+              { value: "10", label: "A4 10面（1枚 86.4×50.8mm）", note: "エーワン 31283 など（お米のラベルの10面と同じ用紙）" },
+              {
+                value: "18",
+                label: "エレコム 18面（1枚 70×42.3mm）",
+                note: "品番：EDT-ECNL18S50 / EDT-ECNL18S22（エレコム「宛名表示ラベル」）",
+              },
+              { value: "custom", label: "その他の用紙（大きさを入力）" },
+            ]}
+            value={i.sheet}
+            onChange={(v) => set({ sheet: v })}
+          />
+          {i.sheet === "custom" && (
+            <CustomSheetInputs value={i.custom} errors={custom.errors} onChange={(c) => set({ custom: c })} />
+          )}
+
+          {job && sheet && pt === null ? (
+            <p role="status" className="rounded-lg bg-red-50 border-2 border-red-300 px-4 py-3 text-base text-red-900 font-bold">
+              この用紙の大きさでは、栄養成分表示の5項目が{MIN_PT}ポイント以上の文字で入りきりません。もっと大きいラベルの用紙を選んでください。
+            </p>
+          ) : job && sheet && pt !== null ? (
             <figure>
               <canvas
                 ref={previewRef}
@@ -457,9 +561,13 @@ export default function EiyoLabelApp() {
                 aria-label={`ラベルの見本。栄養成分表示、${job.unit}、${labelRows(job.label).map((r) => r.join(" ")).join("、")}、推定値`}
               />
               <figcaption className="text-sm text-gray-700 text-center mt-1">
-                ラベル1枚分の見本（実物は86.4×50.8mm、文字は{LABEL_PT}ポイント）
+                ラベル1枚分の見本（実物は{sheet.wMm}×{sheet.hMm}mm、文字は{pt}ポイント）
               </figcaption>
             </figure>
+          ) : job ? (
+            <p role="status" className="text-base text-gray-700">
+              用紙の寸法を入れると、見本が出ます。
+            </p>
           ) : !foods && !loadError ? (
             <p className="text-base text-gray-700">成分表を読み込んでいます…</p>
           ) : (
@@ -495,13 +603,14 @@ export default function EiyoLabelApp() {
             <button
               type="button"
               onClick={handlePdf}
-              disabled={!job || busy}
+              disabled={!job || !sheet || pt === null || busy}
               className="w-full bg-green-600 hover:bg-green-700 active:bg-green-800 disabled:bg-gray-300 disabled:text-gray-600 text-white text-xl font-bold py-5 px-6 rounded-2xl shadow-lg transition-colors"
             >
-              {busy ? "PDF作成中…少々お待ちください" : "A4 10面のPDFを保存する"}
+              {busy ? "PDF作成中…少々お待ちください" : sheetCount ? `A4 ${sheetCount}面のPDFを保存する` : "PDFを保存する"}
             </button>
             <p className={noteClass}>
-              1ページ目がラベル、2ページ目が「計算の控え」です。控えは普通紙に印刷するか、PDFのまま保管してください。ラベルを印刷するときは、倍率を「100%」または「実際のサイズ」にしてください。用紙は、お米のラベルの10面と同じもの（エーワン 31283）が使えます。
+              1ページ目がラベル、2ページ目が「計算の控え」です。控えは普通紙に印刷するか、PDFのまま保管してください。ラベルを印刷するときは、倍率を「100%」または「実際のサイズ」にしてください。
+              {i.sheet === "10" && "用紙は、お米のラベルの10面と同じもの（エーワン 31283）が使えます。"}
             </p>
           </div>
         </Section>

@@ -1,7 +1,7 @@
-// A4 10面のラベルと「計算の控え」を、1つのPDFにする。すべてブラウザの中だけで作る。
+// A4のラベル用紙（10面・18面・その他）のラベルと「計算の控え」を、1つのPDFにする。すべてブラウザの中だけで作る。
 
 import { kcalFormula, nutrientsOf, type Ingredient, type LabelValues, type Nutrients } from "./eiyoLabelData";
-import { SHEET, labelRows, loadLabelFont, renderLabel } from "./eiyoLabelRender";
+import { labelRows, loadLabelFont, renderLabel, type Sheet } from "./eiyoLabelRender";
 
 export type LabelJob = {
   ingredients: Ingredient[];
@@ -13,6 +13,9 @@ export type LabelJob = {
   label: LabelValues;
   offsetX: number;
   offsetY: number;
+  sheet: Sheet;
+  pt: number; // ラベルの文字の大きさ（ポイント）
+  fileName: string;
 };
 
 const mm = (v: number) => (v * 72) / 25.4;
@@ -21,7 +24,8 @@ const num = (v: number) => String(Number(v.toPrecision(6)));
 export async function downloadLabelPdf(job: LabelJob): Promise<void> {
   await loadLabelFont();
   const canvas = document.createElement("canvas");
-  renderLabel(canvas, job.unit, job.label, 600);
+  const sheet = job.sheet;
+  renderLabel(canvas, sheet, job.pt, job.unit, job.label, 600);
 
   const mod = await import("pdfmake/build/pdfmake");
   const pdfMake = mod.default ?? mod;
@@ -30,12 +34,12 @@ export async function downloadLabelPdf(job: LabelJob): Promise<void> {
   pdfMake.setUrlAccessPolicy((url: string) => url === fontUrl);
   pdfMake.setFonts({ NotoSansJP: { normal: fontUrl, bold: fontUrl, italics: fontUrl, bolditalics: fontUrl } });
 
-  const labels = Array.from({ length: SHEET.rows * SHEET.cols }, (_, k) => ({
+  const labels = Array.from({ length: sheet.rows * sheet.cols }, (_, k) => ({
     image: "label",
-    width: mm(SHEET.wMm),
+    width: mm(sheet.wMm),
     absolutePosition: {
-      x: mm(SHEET.leftMm + job.offsetX + (k % SHEET.cols) * SHEET.wMm),
-      y: mm(SHEET.topMm + job.offsetY + Math.floor(k / SHEET.cols) * SHEET.hMm),
+      x: mm(sheet.leftMm + job.offsetX + (k % sheet.cols) * (sheet.wMm + sheet.gapXMm)),
+      y: mm(sheet.topMm + job.offsetY + Math.floor(k / sheet.cols) * (sheet.hMm + sheet.gapYMm)),
     },
   }));
 
@@ -48,7 +52,7 @@ export async function downloadLabelPdf(job: LabelJob): Promise<void> {
       images: { label: canvas.toDataURL("image/png") },
       content: [...labels, { stack: recordContent(job), pageBreak: "before" }],
     })
-    .download("栄養成分表示ラベル_A4_10面.pdf");
+    .download(job.fileName);
 }
 
 // 控えの表の線。Edge などはPDFを四角く区切って表示するため、黒い線だと区切りの位置で線が薄くなり、

@@ -2,6 +2,8 @@
 // 熱量の式は、消費者庁「食品表示基準について」別添 栄養成分等の分析方法等「35 熱量（１）修正アトウォーター法」、
 // 丸め方と「0」の決まりは「栄養成分表示のためのガイドライン 第6版」（26・32・45〜47ページ）に合わせている。
 
+import type { Sheet } from "./eiyoLabelRender";
+
 export const DATA_URL = "/data/eiyo-seibun-2023.json";
 
 // 可食部100gあたりの値。null は成分表で「-」（未測定）のもの
@@ -96,6 +98,23 @@ export function kcalFormula(f: Food): string {
 
 // ---- 入力内容 ----
 
+export type SheetChoice = "10" | "18" | "custom";
+
+// 「その他の用紙」の寸法。入力途中の値も保存できるよう、文字のまま持つ
+export type CustomSheet = {
+  wMm: string;
+  hMm: string;
+  cols: string;
+  rows: string;
+  topMm: string;
+  leftMm: string;
+  gapXMm: string;
+  gapYMm: string;
+};
+
+const EMPTY_CUSTOM: CustomSheet = { wMm: "", hMm: "", cols: "", rows: "", topMm: "0", leftMm: "0", gapXMm: "0", gapYMm: "0" };
+const CUSTOM_KEYS = Object.keys(EMPTY_CUSTOM) as (keyof CustomSheet)[];
+
 export const STORAGE_KEY = "azemichi-eiyo-label-v1";
 
 // 重さは文字のまま持つ（空欄と0を区別し、入力途中の値も保存できるようにする）
@@ -108,10 +127,13 @@ export type Inputs = {
   bagGrams: string;
   offsetX: string;
   offsetY: string;
+  sheet: SheetChoice;
+  custom: CustomSheet;
 };
 
 export const EMPTY: Inputs = {
   mode: "", singleId: "", items: [], finished: "", unit: "100", bagGrams: "", offsetX: "0", offsetY: "0",
+  sheet: "10", custom: EMPTY_CUSTOM,
 };
 
 // load/save はブラウザでのみ呼ばれる（page.tsx で ssr: false）
@@ -134,6 +156,10 @@ export function loadInputs(): Inputs {
       bagGrams: s("bagGrams"),
       offsetX: s("offsetX"),
       offsetY: s("offsetY"),
+      sheet: d.sheet === "18" || d.sheet === "custom" ? d.sheet : "10",
+      custom: Object.fromEntries(
+        CUSTOM_KEYS.map((k) => [k, typeof d.custom?.[k] === "string" ? d.custom[k] : EMPTY_CUSTOM[k]]),
+      ) as CustomSheet,
     };
   } catch {
     return EMPTY;
@@ -153,6 +179,55 @@ export function parseGrams(text: string): number | null {
   const t = text.normalize("NFKC").trim();
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
   return Number(t) > 0 ? Number(t) : null;
+}
+
+// 寸法の入力を数にする（全角の数字もよい）。数字でなければ null
+function parseNumber(text: string): number | null {
+  const t = text.normalize("NFKC").trim();
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+}
+
+export const A4 = { wMm: 210, hMm: 297 };
+
+// 「その他の用紙」の入力を調べる。おかしいところがあれば、項目ごとの説明を返す
+export function parseCustomSheet(c: CustomSheet): { sheet: Sheet; errors: [] } | { sheet: null; errors: string[] } {
+  const errors: string[] = [];
+  const size = (text: string, name: string) => {
+    const v = parseNumber(text);
+    if (v === null || v <= 0) errors.push(`${name}を、0より大きい数で入れてください。`);
+    return v ?? 0;
+  };
+  const count = (text: string, name: string) => {
+    const v = parseNumber(text);
+    if (v === null || !Number.isInteger(v) || v < 1 || v > 30) errors.push(`${name}を、1から30までの整数で入れてください。`);
+    return v ?? 0;
+  };
+  const space = (text: string, name: string) => {
+    const v = parseNumber(text.trim() === "" ? "0" : text);
+    if (v === null) errors.push(`${name}を、0以上の数で入れてください（ないときは0）。`);
+    return v ?? 0;
+  };
+  const sheet: Sheet = {
+    wMm: size(c.wMm, "1枚の横"),
+    hMm: size(c.hMm, "1枚の縦"),
+    cols: count(c.cols, "列の数"),
+    rows: count(c.rows, "段の数"),
+    topMm: space(c.topMm, "上の余白"),
+    leftMm: space(c.leftMm, "左の余白"),
+    gapXMm: space(c.gapXMm, "横のすき間"),
+    gapYMm: space(c.gapYMm, "縦のすき間"),
+  };
+  if (errors.length) return { sheet: null, errors };
+  // 小数の誤差で、ちょうど210mmのものがはみ出しと判定されないように、ごくわずかの余裕を見る
+  const right = sheet.leftMm + sheet.cols * sheet.wMm + (sheet.cols - 1) * sheet.gapXMm;
+  const bottom = sheet.topMm + sheet.rows * sheet.hMm + (sheet.rows - 1) * sheet.gapYMm;
+  if (right > A4.wMm + 0.001) {
+    errors.push(`横がA4（${A4.wMm}mm）からはみ出します。左の余白＋1枚の横×列の数＋すき間の合計が、${Number(right.toFixed(2))}mmになっています。`);
+  }
+  if (bottom > A4.hMm + 0.001) {
+    errors.push(`縦がA4（${A4.hMm}mm）からはみ出します。上の余白＋1枚の縦×段の数＋すき間の合計が、${Number(bottom.toFixed(2))}mmになっています。`);
+  }
+  return errors.length ? { sheet: null, errors } : { sheet, errors: [] };
 }
 
 export function unitText(unitGrams: number, isBag: boolean): string {
