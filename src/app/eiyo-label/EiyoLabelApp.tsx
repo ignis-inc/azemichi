@@ -239,7 +239,8 @@ export default function EiyoLabelApp() {
   const [inputs, setInputs] = useState<Inputs>(loadInputs);
   const [foods, setFoods] = useState<Food[] | null>(null);
   const [loadError, setLoadError] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // 作成中のもの（"pdf" か "png"）。何も作っていないときは空
+  const [busy, setBusy] = useState<"" | "pdf" | "png">("");
   const previewRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -345,7 +346,7 @@ export default function EiyoLabelApp() {
 
   async function handlePdf() {
     if (!job || !sheet || pt === null) return;
-    setBusy(true);
+    setBusy("pdf");
     try {
       const { downloadLabelPdf } = await import("./eiyoLabelOutput");
       await downloadLabelPdf({
@@ -361,7 +362,29 @@ export default function EiyoLabelApp() {
       console.error("PDF作成エラー:", err);
       alert("PDFの作成に失敗しました。もう一度お試しください。");
     } finally {
-      setBusy(false);
+      setBusy("");
+    }
+  }
+
+  async function handlePng() {
+    if (!job || !sheet || pt === null) return;
+    setBusy("png");
+    try {
+      const { downloadLabelPng, shortFoodName } = await import("./eiyoLabelOutput");
+      const unitName = isBag ? `1袋${job.unitGrams}g` : "100g当たり";
+      await downloadLabelPng({
+        sheet,
+        pt,
+        unit: job.unit,
+        label: job.label,
+        fileName: `栄養成分表示_${shortFoodName(job.ingredients, job.isMix)}_${unitName}.png`,
+      });
+      trackEvent("pdf_create", "eiyoLabel");
+    } catch (err) {
+      console.error("画像作成エラー:", err);
+      alert("画像の作成に失敗しました。もう一度お試しください。");
+    } finally {
+      setBusy("");
     }
   }
 
@@ -603,14 +626,28 @@ export default function EiyoLabelApp() {
             <button
               type="button"
               onClick={handlePdf}
-              disabled={!job || !sheet || pt === null || busy}
+              disabled={!job || !sheet || pt === null || busy !== ""}
               className="w-full bg-green-600 hover:bg-green-700 active:bg-green-800 disabled:bg-gray-300 disabled:text-gray-600 text-white text-xl font-bold py-5 px-6 rounded-2xl shadow-lg transition-colors"
             >
-              {busy ? "PDF作成中…少々お待ちください" : sheetCount ? `A4 ${sheetCount}面のPDFを保存する` : "PDFを保存する"}
+              {busy === "pdf" ? "PDF作成中…少々お待ちください" : sheetCount ? `A4 ${sheetCount}面のPDFを保存する` : "PDFを保存する"}
             </button>
             <p className={noteClass}>
               1ページ目がラベル、2ページ目が「計算の控え」です。控えは普通紙に印刷するか、PDFのまま保管してください。ラベルを印刷するときは、倍率を「100%」または「実際のサイズ」にしてください。
               {i.sheet === "10" && "用紙は、お米のラベルの10面と同じもの（エーワン 31283）が使えます。"}
+            </p>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={handlePng}
+              disabled={!job || !sheet || pt === null || busy !== ""}
+              className="w-full border-2 border-green-600 text-green-700 hover:bg-green-50 bg-white disabled:border-gray-300 disabled:text-gray-500 disabled:bg-gray-50 text-lg font-bold py-4 px-6 rounded-2xl transition-colors"
+            >
+              {busy === "png" ? "画像作成中…" : "ラベル1枚分の画像（PNG）を保存する"}
+            </button>
+            <p className={noteClass}>
+              エレコムの「らくちんプリント」など、画像を貼り込めるラベル作成ソフトで使えます。貼り込んだあと、大きさを変えすぎると文字が小さくなりすぎることがあるので、8ポイント以上になるように気をつけてください。
             </p>
           </div>
         </Section>

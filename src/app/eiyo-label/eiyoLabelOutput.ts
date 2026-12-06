@@ -1,6 +1,7 @@
 // A4のラベル用紙（10面・18面・その他）のラベルと「計算の控え」を、1つのPDFにする。すべてブラウザの中だけで作る。
 
 import { kcalFormula, nutrientsOf, type Ingredient, type LabelValues, type Nutrients } from "./eiyoLabelData";
+import { downloadPng } from "../kome-label/komeLabelOutput";
 import { labelRows, loadLabelFont, renderLabel, type Sheet } from "./eiyoLabelRender";
 
 export type LabelJob = {
@@ -53,6 +54,33 @@ export async function downloadLabelPdf(job: LabelJob): Promise<void> {
       content: [...labels, { stack: recordContent(job), pageBreak: "before" }],
     })
     .download(job.fileName);
+}
+
+// ラベル1枚分の画像（PNG）。らくちんプリントなど、画像を貼り込めるソフトで使う。
+// お米のラベルの「コンビニのシール紙向けの画像」と同じ作り方で、印刷してもぼやけないよう350dpiにする
+export const PNG_DPI = 350;
+
+export async function downloadLabelPng(
+  job: Pick<LabelJob, "sheet" | "pt" | "unit" | "label" | "fileName">,
+): Promise<void> {
+  await loadLabelFont();
+  const canvas = document.createElement("canvas");
+  renderLabel(canvas, job.sheet, job.pt, job.unit, job.label, PNG_DPI);
+  await downloadPng(canvas, job.fileName, PNG_DPI);
+}
+
+// 画像のファイル名に使う、食品の短い名前（成分表の名前から ＜＞（）［］ の分類を除いた、最初の言葉）。
+// 材料を合わせて作るときは、いちばん重い材料の名前に「など」を付ける
+export function shortFoodName(ingredients: Ingredient[], isMix: boolean): string {
+  const heaviest = ingredients.reduce((a, x) => (x.grams > a.grams ? x : a), ingredients[0]);
+  const first =
+    heaviest.food.name
+      .replace(/＜[^＞]*＞|（[^）]*）|［[^］]*］/g, " ")
+      .trim()
+      .split(/\s+/)[0] || heaviest.food.name;
+  // ファイル名に使えない記号は除く
+  const safe = first.replace(/[\\/:*?"<>|]/g, "");
+  return isMix ? `${safe}など` : safe;
 }
 
 // 控えの表の線。Edge などはPDFを四角く区切って表示するため、黒い線だと区切りの位置で線が薄くなり、
