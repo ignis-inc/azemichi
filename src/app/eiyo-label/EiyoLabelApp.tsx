@@ -445,7 +445,7 @@ export default function EiyoLabelApp() {
             legend="どのように作った商品ですか"
             options={[
               { value: "single", label: "1つの食品をそのまま売る（切り干し大根、干し椎茸、一味唐辛子など）" },
-              { value: "mix", label: "材料から計算する（合わせる・干す・煮るなど）", note: "材料が1つでも、干し野菜などで重さが変わる場合はこちら" },
+              { value: "mix", label: "材料から計算する（合わせる・干す・煮るなど）", note: "ジャム、漬物、干し野菜など。材料が1つでも、干す・煮るなどで重さが変わる場合はこちら" },
             ]}
             value={i.mode}
             onChange={(mode) => set({ mode })}
