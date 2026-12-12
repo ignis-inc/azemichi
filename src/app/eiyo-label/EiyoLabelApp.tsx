@@ -445,7 +445,7 @@ export default function EiyoLabelApp() {
             legend="どのように作った商品ですか"
             options={[
               { value: "single", label: "1つの食品をそのまま売る（切り干し大根、干し椎茸、一味唐辛子など）" },
-              { value: "mix", label: "材料を合わせて作る（ジャム、漬物、お菓子など）" },
+              { value: "mix", label: "材料から計算する（合わせる・干す・煮るなど）", note: "材料が1つでも、干し野菜などで重さが変わる場合はこちら" },
             ]}
             value={i.mode}
             onChange={(mode) => set({ mode })}
@@ -523,6 +523,9 @@ export default function EiyoLabelApp() {
               ))}
               <div className="border-t-2 border-green-100 pt-5">
                 <GramInput id="el-finished" label="出来上がりの重さ（全部）" value={i.finished} onChange={(finished) => set({ finished })} />
+                <p className={noteClass}>
+                  干し野菜など成分表にない加工品は、材料に生の食品を選び、干す前の重さを入れてください。ここには干したあとの重さを入れます。
+                </p>
                 <p className={noteClass}>
                   煮詰めたり干したりすると軽くなるので、出来上がったものを全部はかってください。びんや袋の重さは入れません。
                 </p>

@@ -105,12 +105,15 @@ function recordContent(job: LabelJob) {
   const saltOf = (n: number) => (n * 2.54) / 1000;
   const raw = [per100.kcal, per100.protein, per100.fat, per100.carb, saltOf(per100.sodium)];
   const isBag = unitGrams !== 100;
+  // 干す・煮る前の合計と、出来上がりでどれだけ重さが変わったか
+  const totalGrams = ingredients.reduce((a, x) => a + x.grams, 0);
+  const changeRate = ((finishedGrams / totalGrams) * 100).toFixed(1);
 
   return [
     { text: "栄養成分表示　計算の控え", fontSize: 16 },
     { text: "この控えは表示値の根拠資料として保管してください", fontSize: 11, margin: [0, 4, 0, 6] },
     `作成日：${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`,
-    `作り方：${job.isMix ? "材料を合わせて作る" : "1つの食品をそのまま売る"}`,
+    `作り方：${job.isMix ? "材料から計算する（合わせる・干す・煮るなど）" : "1つの食品をそのまま売る"}`,
     `表示の単位：${job.unit}`,
 
     heading("1. 使った食品と重さ"),
@@ -122,7 +125,9 @@ function recordContent(job: LabelJob) {
         body: [["食品番号", "食品名（成分表）", "重さ"], ...ingredients.map((x) => [x.food.id, x.food.name, `${x.grams}g`])],
       },
     },
-    { text: `出来上がりの重さ：${finishedGrams}g`, margin: [0, 4, 0, 0] },
+    ...(job.isMix ? [{ text: `材料の重さの合計（干す・煮る前）：${num(totalGrams)}g`, margin: [0, 4, 0, 0] }] : []),
+    { text: `出来上がりの重さ：${finishedGrams}g`, margin: [0, job.isMix ? 0 : 4, 0, 0] },
+    ...(job.isMix ? [`重量の変化率（出来上がり÷材料の合計）：${changeRate}%`] : []),
     ...(job.isMix ? [] : ["（1つの食品をそのまま売るため、100gとして計算）"]),
 
     heading("2. 食品100gあたりの熱量"),
