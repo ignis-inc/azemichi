@@ -19,6 +19,7 @@ type WithId = { id: string };
 export type CloudStore<T extends WithId> = {
   load: () => Promise<T[]>;
   add: (entry: T) => Promise<void>;
+  update: (entry: T) => Promise<void>;
   remove: (id: string) => Promise<void>;
   replaceAll: (entries: T[]) => Promise<void>;
 };
@@ -42,6 +43,14 @@ export function createCloudStore<T extends WithId>(tool: ToolName): CloudStore<T
     async add(entry) {
       const { error } = await supabase.from(table).insert({ id: entry.id, data: entry });
       if (error) throw error;
+    },
+
+    // 記録を1件上書きする（触れる行だけがRLSで対象になる）。
+    // 対象の行が無い（他の端末で削除済みなど）ときはエラーにならず0件で返るため、件数を確かめる。
+    async update(entry) {
+      const { data, error } = await supabase.from(table).update({ data: entry }).eq("id", entry.id).select("id");
+      if (error) throw error;
+      if (!data || data.length === 0) throw new Error("更新する記録が見つかりません");
     },
 
     // 記録を1件削除する（自分の行だけRLSで対象になる）

@@ -5,20 +5,27 @@ import Link from "next/link";
 import { trackEvent } from "../lib/analytics";
 import { createCloudStore, type CloudStore } from "../lib/cloudStore";
 import { BarChart, type BarChartPoint } from "../components/BarChart";
+import KichoEditDialog from "./KichoEditDialog";
+import KichoTaxSummary from "./KichoTaxSummary";
+import { validateEntryInput, type Entry, type EntryType } from "./kichoEntry";
+import {
+  DEFAULT_TAX_METHOD,
+  TAX_CHOICES,
+  TAX_METHOD_OPTIONS,
+  loadCloudTaxMethod,
+  loadLocalTaxMethod,
+  saveCloudTaxMethod,
+  saveLocalTaxMethod,
+  suggestTaxRate,
+  taxLabel,
+  toTaxChoice,
+  usesTaxFields,
+  type TaxChoice,
+  type TaxMethod,
+} from "./kichoTax";
 
 // この端末のブラウザだけに保存する（サーバーには送信しない）
 const STORAGE_KEY = "azemichi-kicho-v1";
-
-type EntryType = "income" | "expense";
-
-type Entry = {
-  id: string;
-  date: string;
-  type: EntryType;
-  category: string;
-  amount: number;
-  memo: string;
-};
 
 // 青色申告決算書（農業所得用）の科目名に合わせた品目一覧
 const INCOME_CATEGORIES = ["農産物売上（販売金額）", "家事消費・事業消費", "雑収入", "その他"];
@@ -176,6 +183,17 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
   const [memo, setMemo] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [editing, setEditing] = useState<Entry | null>(null);
+
+  // 消費税の申告方法。クラウド版は下のeffectで本人のアカウント情報から読み込む。
+  const [taxMethod, setTaxMethod] = useState<TaxMethod>(() => (isCloud ? DEFAULT_TAX_METHOD : loadLocalTaxMethod()));
+  const [taxMethodBusy, setTaxMethodBusy] = useState(isCloud);
+  const [taxMethodError, setTaxMethodError] = useState("");
+  const showTax = usesTaxFields(taxMethod);
+  // 税率：本人が選ぶまでは null で、日付と区分に応じた「候補」を表示する
+  const [taxChoice, setTaxChoice] = useState<TaxChoice | null>(null);
+  const currentTax: TaxChoice = taxChoice ?? suggestTaxRate(type, date);
+  const [partner, setPartner] = useState("");
 
   // 青色申告決算書（損益計算書）PDF生成用の入力
   const [kessanshoYear, setKessanshoYear] = useState(todayISO().slice(0, 4));
@@ -214,6 +232,42 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
     };
   }, [isCloud, cloudStore, reloadKey]);
 
+  useEffect(() => {
+    if (!isCloud) return;
+    let active = true;
+    loadCloudTaxMethod()
+      .then((m) => {
+        if (!active) return;
+        setTaxMethod(m);
+        setTaxMethodBusy(false);
+      })
+      .catch((err) => {
+        console.error(err);
+        if (!active) return;
+        setTaxMethodError("設定を読み込めませんでした。画面を再読み込みしてください。");
+      });
+    return () => {
+      active = false;
+    };
+  }, [isCloud]);
+
+  async function changeTaxMethod(next: TaxMethod) {
+    const prev = taxMethod;
+    setTaxMethod(next);
+    setTaxMethodError("");
+    setTaxMethodBusy(true);
+    try {
+      if (isCloud) await saveCloudTaxMethod(next);
+      else saveLocalTaxMethod(next);
+    } catch (err) {
+      console.error(err);
+      setTaxMethod(prev);
+      setTaxMethodError("設定を保存できませんでした。もう一度お試しください。");
+    } finally {
+      setTaxMethodBusy(false);
+    }
+  }
+
   // 保存先を切り替える：クラウド版はSupabase、無料版はlocalStorage（従来通り全件を書き込む）
   function persist(cloudOp: (s: CloudStore<Entry>) => Promise<void>, all: Entry[]) {
     if (isCloud) {
@@ -229,18 +283,11 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
   function handleTypeChange(next: EntryType) {
     setType(next);
     setCategory("");
+    setTaxChoice(null);
   }
 
   function addEntry() {
-    const e: Record<string, string> = {};
-    if (!date) e.date = "日付を入力してください";
-    if (!category) e.category = "品目を選択してください";
-    const amountNum = Number(amount);
-    if (!amount || !Number.isFinite(amountNum) || amountNum <= 0) {
-      e.amount = "金額を正しく入力してください";
-    } else if (!Number.isInteger(amountNum)) {
-      e.amount = "金額は円単位の整数で入力してください";
-    }
+    const e = validateEntryInput({ date, category, amount });
     setErrors(e);
     if (Object.keys(e).length > 0) return;
 
@@ -249,9 +296,13 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
       date,
       type,
       category,
-      amount: Math.round(amountNum),
+      amount: Number(amount),
       memo: memo.trim(),
     };
+    if (showTax) {
+      if (currentTax) entry.taxRate = currentTax;
+      if (partner.trim()) entry.partner = partner.trim();
+    }
     const next = [...entries, entry];
     setEntries(next);
     persist((s) => s.add(entry), next);
@@ -260,6 +311,16 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
     setCategory("");
     setAmount("");
     setMemo("");
+    setTaxChoice(null);
+    setPartner("");
+  }
+
+  // クラウド版は保存できたことを確かめてから画面に反映する（失敗時は直す画面にエラーを出す）
+  async function updateEntry(next: Entry) {
+    if (isCloud) await cloudStore.update(next);
+    const all = entries.map((e) => (e.id === next.id ? next : e));
+    setEntries(all);
+    if (!isCloud) saveEntries(all);
   }
 
   function deleteEntry(id: string) {
@@ -481,13 +542,39 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
             </div>
 
             <div>
-              <label className={labelClass} htmlFor="kicho-amount">金額<span className="req">必須</span></label>
+              <label className={labelClass} htmlFor="kicho-amount">金額（税込で入力）<span className="req">必須</span></label>
               <div className="flex items-center gap-3">
                 <input id="kicho-amount" type="number" min="0" step="1" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" className={`${inputClass} flex-1`} />
                 <span className="text-lg text-gray-600 whitespace-nowrap">円</span>
               </div>
               {errors.amount && <p className="text-red-600 text-base mt-2">{errors.amount}</p>}
             </div>
+
+            {showTax && (
+              <>
+                <div>
+                  <label className={labelClass} htmlFor="kicho-tax">消費税の税率</label>
+                  <select
+                    id="kicho-tax"
+                    value={currentTax}
+                    onChange={(e) => setTaxChoice(toTaxChoice(e.target.value))}
+                    aria-describedby="kicho-tax-note"
+                    className={inputClass}
+                  >
+                    {TAX_CHOICES.map((o) => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                  <p id="kicho-tax-note" className="text-sm text-gray-600 mt-1">
+                    最初に選ばれている税率は候補です。レシートや伝票を見て、違うときは選び直してください。
+                  </p>
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="kicho-partner">取引先</label>
+                  <input id="kicho-partner" type="text" value={partner} onChange={(e) => setPartner(e.target.value)} placeholder="例：〇〇農協" className={inputClass} />
+                </div>
+              </>
+            )}
 
             <div>
               <label className={labelClass} htmlFor="kicho-memo">メモ</label>
@@ -501,6 +588,26 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
               記録する
             </button>
           </div>
+        </section>
+
+        {/* 設定 */}
+        <section className={sectionClass}>
+          <h2 className="text-xl font-bold text-green-800 mb-5 pb-2 border-b-2 border-green-200">設定</h2>
+          <fieldset disabled={taxMethodBusy}>
+            <legend className={labelClass}>消費税の申告方法</legend>
+            <p className="text-sm text-gray-600 leading-relaxed mb-3">
+              「簡易課税」か「本則課税」を選ぶと、税率と取引先を記録できるようになります。
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {TAX_METHOD_OPTIONS.map((o) => (
+                <label key={o.value} className={radioClass(taxMethod === o.value)}>
+                  <input type="radio" name="kicho-tax-method" checked={taxMethod === o.value} onChange={() => changeTaxMethod(o.value)} className="w-5 h-5 accent-green-600" />
+                  <span className="text-lg">{o.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {taxMethodError && <p role="alert" className="text-red-600 text-base mt-3">{taxMethodError}</p>}
         </section>
 
         {/* バックアップ */}
@@ -620,6 +727,8 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
               </table>
             </div>
           )}
+
+          {showTax && <KichoTaxSummary entries={entries} years={yearlyRows.map(([year]) => year)} />}
         </section>
 
         {/* 青色申告決算書（損益計算書）PDF生成 */}
@@ -692,7 +801,7 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
           {sortedEntries.length === 0 ? (
             <p className="text-base text-gray-500">{cloudLoading ? "クラウドから読み込み中…" : "まだ記録がありません"}</p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-green-50">
@@ -700,6 +809,8 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
                     <th className="p-2 border border-green-100 text-sm">区分</th>
                     <th className="p-2 border border-green-100 text-sm">品目</th>
                     <th className="p-2 border border-green-100 text-sm text-right">金額</th>
+                    {showTax && <th className="p-2 border border-green-100 text-sm whitespace-nowrap">税率</th>}
+                    {showTax && <th className="p-2 border border-green-100 text-sm whitespace-nowrap">取引先</th>}
                     <th className="p-2 border border-green-100 text-sm">メモ</th>
                     <th className="p-2 border border-green-100 text-sm"><span className="sr-only">操作</span></th>
                   </tr>
@@ -715,8 +826,21 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
                       </td>
                       <td className="p-2 border border-green-100 text-sm">{e.category}</td>
                       <td className="p-2 border border-green-100 text-sm text-right whitespace-nowrap">{formatYen(e.amount)}円</td>
+                      {showTax && (
+                        <td className="p-2 border border-green-100 text-sm whitespace-nowrap">
+                          {toTaxChoice(e.taxRate) ? (
+                            taxLabel(e.taxRate)
+                          ) : (
+                            <span className="text-yellow-900 bg-yellow-100 rounded px-1.5 py-0.5">未入力</span>
+                          )}
+                        </td>
+                      )}
+                      {showTax && <td className="p-2 border border-green-100 text-sm">{e.partner}</td>}
                       <td className="p-2 border border-green-100 text-sm">{e.memo}</td>
                       <td className="p-2 border border-green-100 text-sm whitespace-nowrap">
+                        <button onClick={() => setEditing(e)} className="text-green-700 underline text-sm mr-3" aria-label={`${e.date}の${e.category}の記録を直す`}>
+                          直す
+                        </button>
                         <button onClick={() => deleteEntry(e.id)} className="text-rose-600 underline text-sm" aria-label={`${e.date}の${e.category}の記録を削除`}>
                           削除
                         </button>
@@ -733,6 +857,17 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
           このツールは、日々の収支を記録・集計するための補助ツールです。確定申告等の正式な帳簿・書類としての要件充足はご自身でご確認ください。あぜみちは税理士業務を行うものではありません。
         </p>
       </main>
+
+      {editing && (
+        <KichoEditDialog
+          key={editing.id}
+          entry={editing}
+          categories={editing.type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES}
+          showTax={showTax}
+          onSave={updateEntry}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
   );
 }
