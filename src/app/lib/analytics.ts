@@ -42,6 +42,18 @@ export function isNoTrack(): boolean {
   }
 }
 
+// ログイン中なのが動作確認専用のテスト用アカウントかどうか（D）。
+// 印（app_metadata.test_account）は管理用の鍵でしか付けられず、利用者が自分で付けることはできない。
+// 端末に保存済みのログイン情報を見るだけで、確かめられないときは従来どおり数える。
+async function isTestAccount(): Promise<boolean> {
+  try {
+    const { data } = await getSupabaseBrowser().auth.getSession();
+    return data.session?.user.app_metadata?.test_account === true;
+  } catch {
+    return false;
+  }
+}
+
 // 匿名の利用状況（どのページが見られたか・PDFが作られたか・記録が保存されたか）を記録する。
 // 個人情報やIPアドレスは送らない（event_typeとkey＝ページのパスやツール名だけ）。
 // 記録に失敗しても、利用者の操作（PDF作成や記録保存など）は止めない。
@@ -50,17 +62,23 @@ export function isNoTrack(): boolean {
 //   A) 開発中（localhost）… ローカルの動作確認・自動テストを集計に混ぜない
 //   B) この端末が「数えない」設定（?notrack=1 や 管理画面ログイン）になっている
 //   C) 検索ロボット・自動巡回ツールからのアクセス
+//   D) 動作確認専用のテスト用アカウントでログイン中
 export function trackEvent(eventType: AnalyticsEventType, key: string): void {
   try {
     if (isLocalhost() || isNoTrack() || isBot()) return;
-    getSupabaseBrowser()
-      .from("analytics_events")
-      .insert({ event_type: eventType, key })
-      .then(({ error }) => {
-        if (error && process.env.NODE_ENV !== "production") {
-          console.warn("[analytics] 記録できませんでした:", error.message);
-        }
-      });
+    void sendEvent(eventType, key);
+  } catch {
+    // Supabase未設定など、想定外の状況でもアプリの動作に影響させない
+  }
+}
+
+async function sendEvent(eventType: AnalyticsEventType, key: string): Promise<void> {
+  try {
+    if (await isTestAccount()) return;
+    const { error } = await getSupabaseBrowser().from("analytics_events").insert({ event_type: eventType, key });
+    if (error && process.env.NODE_ENV !== "production") {
+      console.warn("[analytics] 記録できませんでした:", error.message);
+    }
   } catch {
     // Supabase未設定など、想定外の状況でもアプリの動作に影響させない
   }
