@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import fs from "fs";
 import { validateForm, type FieldRule } from "../formValidation";
+import { TAX_CHOICES, includedTax } from "../../kicho/kichoTax";
 
 // 金額項目共通のルール（マイナス値は不可、上限は現実的な範囲で防御）
 const AMOUNT: FieldRule = { label: "金額", type: "number", min: 0, maxNum: 999999999 };
@@ -43,7 +44,93 @@ const RULES: Record<string, FieldRule> = {
   expenseCommission: { ...AMOUNT, label: "委託費用" },
   expenseMisc: { ...AMOUNT, label: "雑費" },
   expenseOther: { ...AMOUNT, label: "その他の経費" },
+  // 税率ごとの集計（簡易課税・本則課税の人だけ送られる。無ければそのページを付けない）
+  taxRows: {
+    label: "税率ごとの集計",
+    type: "objects",
+    maxItems: 10,
+    fields: {
+      type: { label: "区分", required: true, max: 10 },
+      choice: { label: "税率", max: 10 },
+      count: { label: "件数", type: "number", required: true, min: 0, maxNum: 999999 },
+      total: { ...AMOUNT, label: "税率ごとの合計", required: true },
+    },
+  },
 };
+
+type TaxRowInput = { type: string; choice: string; count: number; total: number };
+
+// 最後のページ「税率ごとの集計（参考）」。消費税額の目安は、送られた合計からここで計算する
+function taxSummaryPage(rows: TaxRowInput[], yearLabel: string) {
+  const table = (title: string, type: string) => {
+    const lines = TAX_CHOICES.map(({ value, label }) => {
+      const row = rows.find((r) => r.type === type && r.choice === value);
+      const total = row?.total ?? 0;
+      return { value, label, count: row?.count ?? 0, total, tax: includedTax(total, value) };
+    });
+    const sum = (key: "count" | "total" | "tax") => lines.reduce((acc, l) => acc + l[key], 0);
+    const right = (text: string, extra = {}) => ({ text, alignment: "right", ...extra });
+    const head = { style: "tableHeader", fillColor: "#e8f5e9" };
+    return [
+      { text: title, bold: true, fontSize: 12, margin: [0, 0, 0, 4] },
+      {
+        table: {
+          widths: ["*", 60, 120, 120],
+          body: [
+            [{ text: "税率", ...head }, right("件数", head), right("合計（税込）", head), right("消費税額（目安）", head)],
+            ...lines.map((l) => {
+              const mark = l.value === "" && l.count > 0 ? { bold: true, fillColor: "#fef9c3" } : {};
+              return [
+                { text: l.label, ...mark },
+                right(`${l.count}件`, mark),
+                right(yen(l.total), mark),
+                right(l.value === "" || l.value === "none" ? "－" : yen(l.tax), mark),
+              ];
+            }),
+            [
+              { text: "合計", bold: true },
+              right(`${sum("count")}件`, { bold: true }),
+              right(yen(sum("total")), { bold: true }),
+              right(yen(sum("tax")), { bold: true }),
+            ],
+          ],
+        },
+        layout: {
+          hLineWidth: () => 0.7,
+          vLineWidth: () => 0.7,
+          hLineColor: () => "#aaaaaa",
+          vLineColor: () => "#aaaaaa",
+          paddingLeft: () => 8,
+          paddingRight: () => 8,
+          paddingTop: () => 4,
+          paddingBottom: () => 4,
+        },
+        margin: [0, 0, 0, 18],
+      },
+    ];
+  };
+  return [
+    {
+      text: "税率ごとの集計（参考）",
+      fontSize: 15,
+      bold: true,
+      alignment: "center",
+      margin: [0, 0, 0, 10],
+      pageBreak: "before",
+    },
+    { text: yearLabel, bold: true, fontSize: 13, margin: [0, 0, 0, 12] },
+    ...table("収入", "income"),
+    ...table("支出", "expense"),
+    {
+      text:
+        "消費税額は、あぜみちの記帳データの税込の合計から計算した目安です。実際に納める金額とは異なります。" +
+        "「未入力」の記録は、消費税額の目安に入っていません。手入力の棚卸高・減価償却費は、この集計に含まれていません。",
+      fontSize: 8,
+      color: "#666666",
+      lineHeight: 1.5,
+    },
+  ];
+}
 
 function todayWareki(): string {
   const jst = new Date(Date.now() + 9 * 60 * 60 * 1000);
@@ -263,6 +350,7 @@ export async function POST(request: NextRequest) {
           color: "#666666",
           lineHeight: 1.5,
         },
+        ...(form.taxRows.length > 0 ? taxSummaryPage(form.taxRows, yearLabel) : []),
       ],
       styles: {
         tableHeader: { bold: true, fontSize: 10 },

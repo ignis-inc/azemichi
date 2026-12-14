@@ -9,20 +9,25 @@ import KichoEditDialog from "./KichoEditDialog";
 import KichoTaxSummary from "./KichoTaxSummary";
 import { validateEntryInput, type Entry, type EntryType } from "./kichoEntry";
 import {
-  DEFAULT_TAX_METHOD,
+  TAX_CATEGORY_NOTES,
   TAX_CHOICES,
+  parseTaxLabel,
+  suggestTaxRate,
+  summarizeByTax,
+  taxLabel,
+  toTaxChoice,
+  type TaxChoice,
+} from "./kichoTax";
+import {
+  DEFAULT_TAX_METHOD,
   TAX_METHOD_OPTIONS,
   loadCloudTaxMethod,
   loadLocalTaxMethod,
   saveCloudTaxMethod,
   saveLocalTaxMethod,
-  suggestTaxRate,
-  taxLabel,
-  toTaxChoice,
   usesTaxFields,
-  type TaxChoice,
   type TaxMethod,
-} from "./kichoTax";
+} from "./kichoTaxMethod";
 
 // この端末のブラウザだけに保存する（サーバーには送信しない）
 const STORAGE_KEY = "azemichi-kicho-v1";
@@ -106,13 +111,15 @@ function escapeCSV(v: string): string {
 }
 
 function toCSV(entries: Entry[]): string {
-  const header = ["日付", "区分", "品目", "金額", "メモ"];
+  const header = ["日付", "区分", "品目", "金額", "メモ", "税率", "取引先"];
   const rows = entries.map((e) => [
     e.date,
     e.type === "income" ? "収入" : "支出",
     e.category,
     String(e.amount),
     e.memo,
+    taxLabel(e.taxRate),
+    e.partner ?? "",
   ]);
   return [header, ...rows].map((cols) => cols.map(escapeCSV).join(",")).join("\r\n");
 }
@@ -148,16 +155,21 @@ function parseCSV(text: string): Entry[] {
   const rows = lines.slice(1); // ヘッダー行を除く
   const result: Entry[] = [];
   for (const line of rows) {
-    const [date, typeLabel, category, amountStr, memo] = parseCSVLine(line);
+    // 税率・取引先は、以前の形のCSVには無い列（その場合は未入力・空になる）
+    const [date, typeLabel, category, amountStr, memo, taxText, partner] = parseCSVLine(line);
     if (!date || !category) continue;
-    result.push({
+    const entry: Entry = {
       id: crypto.randomUUID(),
       date,
       type: typeLabel === "収入" ? "income" : "expense",
       category,
       amount: Math.max(0, Math.round(Number(amountStr) || 0)),
       memo: memo ?? "",
-    });
+    };
+    const taxRate = parseTaxLabel(taxText);
+    if (taxRate) entry.taxRate = taxRate;
+    if (partner?.trim()) entry.partner = partner.trim();
+    result.push(entry);
   }
   return result;
 }
@@ -190,9 +202,10 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
   const [taxMethodBusy, setTaxMethodBusy] = useState(isCloud);
   const [taxMethodError, setTaxMethodError] = useState("");
   const showTax = usesTaxFields(taxMethod);
-  // 税率：本人が選ぶまでは null で、日付と区分に応じた「候補」を表示する
+  // 税率：本人が選ぶまでは null で、日付・区分・品目に応じた「候補」を表示する
   const [taxChoice, setTaxChoice] = useState<TaxChoice | null>(null);
-  const currentTax: TaxChoice = taxChoice ?? suggestTaxRate(type, date);
+  const currentTax: TaxChoice = taxChoice ?? suggestTaxRate(type, date, category);
+  const taxCategoryNote = type === "expense" ? TAX_CATEGORY_NOTES[category] : undefined;
   const [partner, setPartner] = useState("");
 
   // 青色申告決算書（損益計算書）PDF生成用の入力
@@ -431,6 +444,18 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
     for (const [category, field] of Object.entries(EXPENSE_FIELD_MAP)) {
       payload[field] = expenseTotals[category] ?? 0;
     }
+    // 消費税を申告している人だけ、最後のページに「税率ごとの集計（参考）」を付ける
+    if (showTax) {
+      const ofYear = entries.filter((entry) => entry.date.slice(0, 4) === kessanshoYear);
+      payload.taxRows = (["income", "expense"] as const).flatMap((t) =>
+        summarizeByTax(ofYear.filter((entry) => entry.type === t)).map(({ choice, count, total }) => ({
+          type: t,
+          choice,
+          count,
+          total,
+        })),
+      );
+    }
 
     setKessanshoGenerating(true);
     try {
@@ -567,6 +592,9 @@ export default function KichoApp({ cloud }: { cloud?: { reloadKey: number } } = 
                   </select>
                   <p id="kicho-tax-note" className="text-sm text-gray-600 mt-1">
                     最初に選ばれている税率は候補です。レシートや伝票を見て、違うときは選び直してください。
+                    {taxCategoryNote && (
+                      <span className="block mt-1 font-bold text-yellow-900">{taxCategoryNote}</span>
+                    )}
                   </p>
                 </div>
                 <div>

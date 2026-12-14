@@ -1,58 +1,5 @@
-// 記帳ツールの消費税まわり（申告方法の設定・税率の選択肢・税率ごとの集計）。
-// 金額はすべて税込の整数（円）で扱う。
-
-import { getSupabaseBrowser } from "../lib/supabaseBrowser";
-
-// ---- 消費税の申告方法 ----
-
-export type TaxMethod = "exempt" | "simplified" | "standard" | "unknown";
-
-export const DEFAULT_TAX_METHOD: TaxMethod = "exempt";
-
-export const TAX_METHOD_OPTIONS: { value: TaxMethod; label: string }[] = [
-  { value: "exempt", label: "納めていない（免税）" },
-  { value: "simplified", label: "簡易課税" },
-  { value: "standard", label: "本則課税（一般課税）" },
-  { value: "unknown", label: "分からない" },
-];
-
-function toTaxMethod(v: unknown): TaxMethod {
-  return TAX_METHOD_OPTIONS.find((o) => o.value === v)?.value ?? DEFAULT_TAX_METHOD;
-}
-
-// 税率・取引先の欄や税率ごとの合計を表示するのは、消費税を申告している人だけ
-export function usesTaxFields(method: TaxMethod): boolean {
-  return method === "simplified" || method === "standard";
-}
-
-// 無料版：この端末のブラウザだけに保存する
-const METHOD_STORAGE_KEY = "azemichi-kicho-tax-method-v1";
-
-export function loadLocalTaxMethod(): TaxMethod {
-  try {
-    return toTaxMethod(localStorage.getItem(METHOD_STORAGE_KEY));
-  } catch {
-    return DEFAULT_TAX_METHOD;
-  }
-}
-
-export function saveLocalTaxMethod(method: TaxMethod) {
-  localStorage.setItem(METHOD_STORAGE_KEY, method);
-}
-
-// ログイン版：本人のアカウント情報（user_metadata）に保存する。テーブルの追加・変更は不要。
-const METHOD_METADATA_KEY = "kicho_tax_method";
-
-export async function loadCloudTaxMethod(): Promise<TaxMethod> {
-  const { data, error } = await getSupabaseBrowser().auth.getUser();
-  if (error) throw error;
-  return toTaxMethod(data.user.user_metadata?.[METHOD_METADATA_KEY]);
-}
-
-export async function saveCloudTaxMethod(method: TaxMethod): Promise<void> {
-  const { error } = await getSupabaseBrowser().auth.updateUser({ data: { [METHOD_METADATA_KEY]: method } });
-  if (error) throw error;
-}
+// 記帳ツールの消費税まわり（税率の選択肢・候補・税率ごとの集計）。
+// 画面と決算書PDF（サーバー側）の両方で使う。金額はすべて税込の整数（円）で扱う。
 
 // ---- 税率 ----
 
@@ -78,17 +25,33 @@ export function taxLabel(v: unknown): string {
   return TAX_CHOICES.find((o) => o.value === choice)!.label;
 }
 
+// CSVの「税率」の列を読む。表計算ソフトで直されて「10」や全角になっていても読めるようにし、
+// 列が無い・空・読めない値は「未入力」にする
+export function parseTaxLabel(text: string | undefined): TaxChoice {
+  const t = (text ?? "").normalize("NFKC").trim();
+  return TAX_CHOICES.find((o) => o.label === t || (o.value !== "" && o.label === `${t}%`))?.value ?? "";
+}
+
+// ふつう消費税がかからない支出の品目（候補を「消費税なし」にする）
+const NO_TAX_CATEGORIES = new Set(["雇人費", "租税公課", "利子割引料", "農業共済掛金"]);
+
+// 中身によって税率が変わる品目に添える案内（候補は10%のまま）
+export const TAX_CATEGORY_NOTES: Record<string, string> = {
+  "小作料・賃借料": "土地の地代（小作料）は「消費税なし」です。農機具などを借りた料金は10%です。",
+  "土地改良費": "土地改良区に払う賦課金は「消費税なし」のことがあります。領収書や土地改良区の案内でご確認ください。",
+};
+
 // 飲食料品の税率が1%になる最初の日
 const REDUCED_RATE_START = "2027-04-01";
 
 // 新しく記録するときに選んでおく「候補」。本人が変えられる前提で、以前の記録には使わない
-export function suggestTaxRate(type: "income" | "expense", date: string): TaxRate {
-  if (type === "expense") return "10";
+export function suggestTaxRate(type: "income" | "expense", date: string, category: string): TaxRate {
+  if (type === "expense") return NO_TAX_CATEGORIES.has(category) ? "none" : "10";
   return date >= REDUCED_RATE_START ? "1" : "8";
 }
 
 // 税込の合計額に含まれる消費税額の目安（円未満切り捨て）
-function includedTax(total: number, choice: TaxChoice): number {
+export function includedTax(total: number, choice: TaxChoice): number {
   if (choice === "" || choice === "none") return 0;
   const rate = Number(choice);
   return Math.floor((total * rate) / (100 + rate));
